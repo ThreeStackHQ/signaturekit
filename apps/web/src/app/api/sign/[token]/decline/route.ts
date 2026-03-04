@@ -7,6 +7,7 @@ import { signRequests } from "@signaturekit/db";
 import { db } from "@/lib/db";
 import { fireWebhook } from "@/lib/webhooks";
 import { sendDeclinedNotification } from "@/lib/email";
+import { rateLimit, getClientIp } from "@/lib/rate-limit";
 
 const declineSchema = z.object({
   reason: z.string().max(1000).optional(),
@@ -16,6 +17,16 @@ export async function POST(
   request: Request,
   { params }: { params: Promise<{ token: string }> }
 ) {
+  // Rate limit: 10 decline attempts per minute per IP
+  const ip = getClientIp(request);
+  const rl = rateLimit(`sign-decline:${ip}`, 10, 60_000);
+  if (rl.limited) {
+    return NextResponse.json(
+      { status: "fail", message: "Too many requests" },
+      { status: 429, headers: { "Retry-After": String(Math.ceil(rl.retryAfterMs / 1000)) } }
+    );
+  }
+
   const { token } = await params;
 
   const [sr] = await db()
@@ -31,9 +42,25 @@ export async function POST(
     );
   }
 
+  // Return 409 for already-signed documents
+  if (sr.status === "signed") {
+    return NextResponse.json(
+      { status: "fail", message: "Document has already been signed" },
+      { status: 409 }
+    );
+  }
+
   if (sr.status !== "pending") {
     return NextResponse.json(
       { status: "fail", message: `Document already ${sr.status}` },
+      { status: 410 }
+    );
+  }
+
+  // Check expiration
+  if (sr.expiresAt < new Date()) {
+    return NextResponse.json(
+      { status: "fail", message: "Signing request has expired" },
       { status: 410 }
     );
   }

@@ -12,9 +12,13 @@ import {
   sendSignedNotification,
   sendSignerReceipt,
 } from "@/lib/email";
+import { rateLimit, getClientIp } from "@/lib/rate-limit";
+
+/** Max signature data URL size: 2 MB (base64 PNG) */
+const MAX_SIGNATURE_SIZE = 2 * 1024 * 1024;
 
 const submitSchema = z.object({
-  signatureDataUrl: z.string().min(1),
+  signatureDataUrl: z.string().min(1).max(MAX_SIGNATURE_SIZE),
   method: z.enum(["draw", "type", "upload"]),
 });
 
@@ -22,6 +26,16 @@ export async function POST(
   request: Request,
   { params }: { params: Promise<{ token: string }> }
 ) {
+  // Rate limit: 10 submit attempts per minute per IP
+  const ip = getClientIp(request);
+  const rl = rateLimit(`sign-submit:${ip}`, 10, 60_000);
+  if (rl.limited) {
+    return NextResponse.json(
+      { status: "fail", message: "Too many requests" },
+      { status: 429, headers: { "Retry-After": String(Math.ceil(rl.retryAfterMs / 1000)) } }
+    );
+  }
+
   const { token } = await params;
 
   const [sr] = await db()
@@ -34,6 +48,14 @@ export async function POST(
     return NextResponse.json(
       { status: "fail", message: "Not found" },
       { status: 404 }
+    );
+  }
+
+  // Return 409 Conflict for already-signed documents (distinct from expired/declined)
+  if (sr.status === "signed") {
+    return NextResponse.json(
+      { status: "fail", message: "Document has already been signed" },
+      { status: 409 }
     );
   }
 
@@ -135,11 +157,7 @@ export async function POST(
     }
   }
 
-  // Add audit trail page
-  const ip =
-    request.headers.get("x-forwarded-for") ||
-    request.headers.get("x-real-ip") ||
-    "unknown";
+  // Add audit trail page (reuses `ip` from rate limiter above)
   const ua = request.headers.get("user-agent") || "unknown";
   const signedAt = new Date();
 

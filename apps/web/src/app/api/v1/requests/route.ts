@@ -9,6 +9,7 @@ import { db } from "@/lib/db";
 import { uploadBuffer } from "@/lib/r2";
 import { sendSigningInvitation } from "@/lib/email";
 import { env } from "@/lib/env";
+import { validateDocumentUrl, MAX_PDF_SIZE } from "@/lib/url-validation";
 
 const createSchema = z.object({
   documentUrl: z.string().url(),
@@ -58,15 +59,45 @@ export async function POST(request: Request) {
   const { documentUrl, signerEmail, signerName, fields, expiresInDays } =
     parsed.data;
 
-  // Fetch the document
-  const docRes = await fetch(documentUrl);
+  // SSRF protection: validate document URL before fetching
+  const urlCheck = await validateDocumentUrl(documentUrl);
+  if (!urlCheck.safe) {
+    return NextResponse.json(
+      { status: "fail", message: `Invalid document URL: ${urlCheck.reason}` },
+      { status: 400 }
+    );
+  }
+
+  // Fetch the document with size limit and timeout
+  const docRes = await fetch(documentUrl, {
+    signal: AbortSignal.timeout(30000),
+    redirect: "error",
+  });
   if (!docRes.ok) {
     return NextResponse.json(
       { status: "fail", message: "Failed to fetch document from URL" },
       { status: 400 }
     );
   }
-  const pdfBuffer = Buffer.from(await docRes.arrayBuffer());
+
+  // Check content-length before downloading
+  const contentLength = docRes.headers.get("content-length");
+  if (contentLength && parseInt(contentLength, 10) > MAX_PDF_SIZE) {
+    return NextResponse.json(
+      { status: "fail", message: "Document exceeds maximum size of 50 MB" },
+      { status: 400 }
+    );
+  }
+
+  const arrayBuffer = await docRes.arrayBuffer();
+  if (arrayBuffer.byteLength > MAX_PDF_SIZE) {
+    return NextResponse.json(
+      { status: "fail", message: "Document exceeds maximum size of 50 MB" },
+      { status: 400 }
+    );
+  }
+
+  const pdfBuffer = Buffer.from(arrayBuffer);
 
   const expiresAt = new Date();
   expiresAt.setDate(expiresAt.getDate() + expiresInDays);

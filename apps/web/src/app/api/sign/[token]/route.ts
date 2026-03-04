@@ -5,11 +5,22 @@ import { eq } from "drizzle-orm";
 import { signRequests } from "@signaturekit/db";
 import { db } from "@/lib/db";
 import { getSignedUrl } from "@/lib/r2";
+import { rateLimit, getClientIp } from "@/lib/rate-limit";
 
 export async function GET(
   _request: Request,
   { params }: { params: Promise<{ token: string }> }
 ) {
+  // Rate limit: 30 requests per minute per IP
+  const ip = getClientIp(_request);
+  const rl = rateLimit(`sign:${ip}`, 30, 60_000);
+  if (rl.limited) {
+    return NextResponse.json(
+      { status: "fail", message: "Too many requests" },
+      { status: 429, headers: { "Retry-After": String(Math.ceil(rl.retryAfterMs / 1000)) } }
+    );
+  }
+
   const { token } = await params;
 
   const [sr] = await db()

@@ -32,7 +32,13 @@ export async function GET() {
     .from(webhooks)
     .where(eq(webhooks.workspaceId, workspaceId));
 
-  return NextResponse.json({ status: "success", data: rows });
+  // Mask webhook secrets — never expose full secrets in list responses
+  const masked = rows.map((wh) => ({
+    ...wh,
+    secret: wh.secret.slice(0, 4) + "••••" + wh.secret.slice(-4),
+  }));
+
+  return NextResponse.json({ status: "success", data: masked });
 }
 
 const createSchema = z.object({
