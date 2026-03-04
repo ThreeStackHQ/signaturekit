@@ -19,9 +19,11 @@ const envSchema = z.object({
 
 export type Env = z.infer<typeof envSchema>;
 
-function validateEnv(): Env {
-  const parsed = envSchema.safeParse(process.env);
+let _env: Env | null = null;
 
+export function env(): Env {
+  if (_env) return _env;
+  const parsed = envSchema.safeParse(process.env);
   if (!parsed.success) {
     console.error(
       "Invalid environment variables:",
@@ -29,8 +31,6 @@ function validateEnv(): Env {
     );
     throw new Error("Invalid environment variables");
   }
-
-  return parsed.data;
+  _env = parsed.data;
+  return _env;
 }
-
-export const env = validateEnv();
